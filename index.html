@@ -150,10 +150,15 @@
                 const response = await fetch(`${url}${separator}t=${Date.now()}`);
                 const result = await response.json();
                 if (result.status === 'ok') {
-                    saveLocalCache({
-                        warga: result.warga || [],
-                        transaksi: result.transaksi || []
-                    });
+    const parseNominal = (v) => typeof v === 'number' ? v : (Number(String(v || '0').replace(/[^0-9,-]/g, '').replace(',', '.')) || 0);
+    saveLocalCache({
+        warga: result.warga || [],
+        transaksi: (result.transaksi || []).map(t => ({
+            ...t,
+            nominal: parseNominal(t.nominal),
+            berat: Number(String(t.berat || '0').replace(',', '.')) || 0
+        }))
+    });
                     if (sessionUser && sessionUser.role !== 'admin') {
                         const updatedUser = appDB.warga.find(w => w.ktp === sessionUser.ktp);
                         if (updatedUser) sessionUser = updatedUser;
