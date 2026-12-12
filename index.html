@@ -1,0 +1,982 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sistem Informasi Manajemen Bank Sampah Digital</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: '#10B981',
+                        darkGreen: '#047857',
+                        lightGreen: '#ECFDF5'
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+<body class="bg-gray-50 font-sans text-gray-800">
+
+    <div id="toast-container" class="fixed top-5 right-5 z-50 flex flex-col space-y-2"></div>
+
+    <div id="modal-gsheet" class="fixed inset-0 bg-black/50 z-50 hidden items-center justify-center px-4">
+        <div class="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6 border border-gray-100">
+            <div class="flex items-center justify-between mb-4">
+                <h3 class="text-lg font-bold text-gray-900 flex items-center">
+                    <i class="fa-solid fa-table text-primary mr-2"></i> Koneksi Database Google Sheets
+                </h3>
+                <button onclick="closeConfigModal()" class="text-gray-400 hover:text-gray-600 text-lg">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <p class="text-xs text-gray-600 mb-4 leading-relaxed">
+                Tempel URL <strong>Web App Google Apps Script</strong> yang sudah di-deploy (<code class="bg-gray-100 px-1.5 py-0.5 rounded text-gray-800">https://script.google.com/macros/s/.../exec</code>) agar seluruh data registrasi, setoran, dan penarikan langsung masuk ke Google Sheets.
+            </p>
+            <div class="space-y-4">
+                <div>
+                    <label class="block text-xs font-semibold uppercase text-gray-600 mb-1">URL Web App Google Apps Script</label>
+                    <input type="url" id="input-gsheet-url" class="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:ring-2 focus:ring-primary focus:outline-none" placeholder="https://script.google.com/macros/s/AKfycb.../exec">
+                </div>
+                <div class="flex items-center justify-end gap-2 pt-2">
+                    <button type="button" onclick="resetSheetUrl()" class="px-4 py-2 rounded-xl text-xs font-semibold text-gray-600 hover:bg-gray-100 transition">
+                        Putuskan Koneksi
+                    </button>
+                    <button type="button" onclick="saveSheetUrl()" class="px-5 py-2.5 rounded-xl text-xs font-semibold bg-primary hover:bg-darkGreen text-white shadow-md transition">
+                        Simpan & Sinkronkan
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="app" class="min-h-screen flex flex-col justify-between">
+        <div id="main-content" class="flex-grow"></div>
+
+        <footer class="bg-white border-t border-gray-200 py-4 text-center text-sm text-gray-500">
+            &copy; 2026 Sistem Informasi Manajemen Bank Sampah RT/RW. All rights reserved.
+        </footer>
+    </div>
+
+    <script>
+        const DEFAULT_GSHEET_URL = 'https://script.google.com/macros/s/AKfycbwlVlr0uC8zOOD93N7gLdSCi4YOxw0xW67Na7D2PFM/dev';
+
+        const initialFallbackDB = {
+            warga: [
+                { ktp: '3372011234560001', nama: 'Budi Santoso', password: '123', rt: '01', hp: '081234567890' },
+                { ktp: '3372011234560002', nama: 'Siti Aminah', password: '123', rt: '02', hp: '081987654321' }
+            ],
+            transaksi: [
+                { id: 1, tanggal: '2026-11-01', ktp: '3372011234560001', nama: 'Budi Santoso', jenis: 'Plastik', berat: 5, nominal: 20000, tipe: 'Setor', metode: '', tujuan: '' },
+                { id: 2, tanggal: '2026-11-05', ktp: '3372011234560002', nama: 'Siti Aminah', jenis: 'Kertas', berat: 10, nominal: 30000, tipe: 'Setor', metode: '', tujuan: '' }
+            ]
+        };
+
+        let appDB = loadLocalCache();
+        let isSyncing = false;
+        let currentView = 'login';
+        let sessionUser = null;
+        let adminSearchQuery = '';
+
+        function getSheetUrl() {
+            const saved = localStorage.getItem('bs_gsheet_url');
+            if (saved && saved.trim() !== '') return saved.trim();
+            return DEFAULT_GSHEET_URL.trim();
+        }
+
+        function loadLocalCache() {
+            const raw = localStorage.getItem('bank_sampah_db');
+            if (!raw) {
+                localStorage.setItem('bank_sampah_db', JSON.stringify(initialFallbackDB));
+                return JSON.parse(JSON.stringify(initialFallbackDB));
+            }
+            return JSON.parse(raw);
+        }
+
+        function saveLocalCache(db) {
+            appDB = db;
+            localStorage.setItem('bank_sampah_db', JSON.stringify(db));
+        }
+
+        function getDB() {
+            return appDB;
+        }
+
+        function openConfigModal() {
+            const modal = document.getElementById('modal-gsheet');
+            document.getElementById('input-gsheet-url').value = getSheetUrl();
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeConfigModal() {
+            const modal = document.getElementById('modal-gsheet');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        async function saveSheetUrl() {
+            const url = document.getElementById('input-gsheet-url').value.trim();
+            if (!url || !url.startsWith('https://script.google.com/')) {
+                showToast('Masukkan URL Web App Google Apps Script yang valid!', 'error');
+                return;
+            }
+            localStorage.setItem('bs_gsheet_url', url);
+            closeConfigModal();
+            await syncFromGoogleSheets(false);
+        }
+
+        function resetSheetUrl() {
+            localStorage.removeItem('bs_gsheet_url');
+            closeConfigModal();
+            showToast('Koneksi Google Sheets diputus (kembali ke mode lokal).');
+            render();
+        }
+
+        async function syncFromGoogleSheets(silent = false) {
+            const url = getSheetUrl();
+            if (!url) {
+                render();
+                return false;
+            }
+            isSyncing = true;
+            render();
+            try {
+                const separator = url.includes('?') ? '&' : '?';
+                const response = await fetch(`${url}${separator}t=${Date.now()}`);
+                const result = await response.json();
+                if (result.status === 'ok') {
+                    saveLocalCache({
+                        warga: result.warga || [],
+                        transaksi: result.transaksi || []
+                    });
+                    if (sessionUser && sessionUser.role !== 'admin') {
+                        const updatedUser = appDB.warga.find(w => w.ktp === sessionUser.ktp);
+                        if (updatedUser) sessionUser = updatedUser;
+                    }
+                    if (!silent) showToast('Data berhasil disinkronkan dengan Google Sheets!');
+                    return true;
+                } else {
+                    if (!silent) showToast(result.message || 'Gagal membaca Google Sheets.', 'error');
+                    return false;
+                }
+            } catch (err) {
+                if (!silent) showToast('Gagal terhubung ke Google Sheets. Periksa URL & izin akses Web App.', 'error');
+                return false;
+            } finally {
+                isSyncing = false;
+                render();
+            }
+        }
+
+        async function postToGoogleSheets(action, data) {
+            const url = getSheetUrl();
+            if (!url) {
+                return { status: 'local' };
+            }
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify({ action, data })
+            });
+            return await response.json();
+        }
+
+        function renderConnectionBadge() {
+            const connected = Boolean(getSheetUrl());
+            if (connected) {
+                return `
+                <button type="button" onclick="openConfigModal()" class="inline-flex items-center px-3 py-1.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition">
+                    <span class="w-2 h-2 rounded-full bg-emerald-500 mr-2 ${isSyncing ? 'animate-ping' : ''}"></span>
+                    ${isSyncing ? 'Menyinkronkan...' : 'Google Sheets Terhubung'}
+                </button>`;
+            }
+            return `
+            <button type="button" onclick="openConfigModal()" class="inline-flex items-center px-3 py-1.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition">
+                <i class="fa-solid fa-link mr-1.5"></i> Hubungkan Google Sheets
+            </button>`;
+        }
+
+        function showToast(message, type = 'success') {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            toast.className = `flex items-center px-4 py-3 rounded-lg shadow-lg text-white font-medium transition transform translate-y-2 opacity-0 ${type === 'success' ? 'bg-emerald-600' : 'bg-red-600'}`;
+            toast.innerHTML = `<i class="fa-solid ${type === 'success' ? 'fa-circle-check' : 'fa-triangle-exclamation'} mr-2"></i> ${message}`;
+            container.appendChild(toast);
+
+            setTimeout(() => { toast.classList.remove('translate-y-2', 'opacity-0'); }, 50);
+            setTimeout(() => {
+                toast.classList.add('translate-y-2', 'opacity-0');
+                setTimeout(() => toast.remove(), 300);
+            }, 3200);
+        }
+
+        function render() {
+            const main = document.getElementById('main-content');
+            main.innerHTML = '';
+
+            if (currentView === 'login') {
+                main.innerHTML = renderLogin();
+                initLoginEvents();
+            } else if (currentView === 'register') {
+                main.innerHTML = renderRegister();
+                initRegisterEvents();
+            } else if (currentView === 'admin_dashboard') {
+                main.innerHTML = renderAdminDashboard();
+                initAdminEvents();
+            } else if (currentView === 'warga_dashboard') {
+                main.innerHTML = renderWargaDashboard();
+                initWargaEvents();
+            }
+        }
+
+        function renderLogin() {
+            return `
+            <div class="min-h-[85vh] flex flex-col items-center justify-center px-4 py-10">
+                <div class="mb-4">
+                    ${renderConnectionBadge()}
+                </div>
+                <div class="max-w-md w-full bg-white rounded-2xl shadow-xl p-8 border border-gray-100">
+                    <div class="text-center mb-8">
+                        <div class="inline-flex items-center justify-center w-16 h-16 rounded-full bg-lightGreen text-primary mb-4 text-2xl">
+                            <i class="fa-solid fa-recycle"></i>
+                        </div>
+                        <h2 class="text-2xl font-bold text-gray-900">Sistem Bank Sampah</h2>
+                        <p class="text-sm text-gray-500 mt-1">Pengelolaan Sampah Mandiri Tingkat RT/RW</p>
+                    </div>
+
+                    <div class="flex rounded-xl bg-gray-100 p-1 mb-6">
+                        <button id="tab-warga" class="flex-1 py-2 text-sm font-semibold rounded-lg bg-white shadow-sm text-primary transition" onclick="switchLoginRole('warga')">Warga</button>
+                        <button id="tab-admin" class="flex-1 py-2 text-sm font-semibold rounded-lg text-gray-500 transition" onclick="switchLoginRole('admin')">Admin / Petugas</button>
+                    </div>
+
+                    <form id="form-login-warga" class="space-y-4">
+                        <div>
+                            <label class="block text-xs font-semibold uppercase tracking-wider text-gray-600 mb-1">Nomor KTP (NIK)</label>
+                            <div class="relative">
+                                <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-gray-400"><i class="fa-solid fa-id-card"></i></span>
+                                <input type="text" id="warga-ktp" required class="w-full pl-10 pr-4 py-3 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-primary text-sm" placeholder="Contoh: 3372011234560001">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold uppercase tracking-wider text-gray-600 mb-1">Kata Sandi</label>
+                            <div class="relative">
+                                <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-gray-400"><i class="fa-solid fa-lock"></i></span>
+                                <input type="password" id="warga-pass" required class="w-full pl-10 pr-4 py-3 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-primary text-sm" placeholder="••••••••">
+                            </div>
+                        </div>
+                        <div class="flex items-center justify-between text-sm">
+                            <span class="text-gray-500">Belum punya akun?</span>
+                            <a href="#" onclick="currentView='register'; render();" class="font-medium text-primary hover:underline">Daftar Warga</a>
+                        </div>
+                        <button type="submit" id="btn-login-warga" class="w-full bg-primary hover:bg-darkGreen text-white font-semibold py-3 rounded-xl shadow-lg transition duration-200">
+                            Masuk Warga
+                        </button>
+                    </form>
+
+                    <form id="form-login-admin" class="space-y-4 hidden">
+                        <div>
+                            <label class="block text-xs font-semibold uppercase tracking-wider text-gray-600 mb-1">Username Admin</label>
+                            <div class="relative">
+                                <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-gray-400"><i class="fa-solid fa-user-shield"></i></span>
+                                <input type="text" id="admin-user" required class="w-full pl-10 pr-4 py-3 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-primary text-sm" placeholder="admin">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold uppercase tracking-wider text-gray-600 mb-1">Password Admin</label>
+                            <div class="relative">
+                                <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-gray-400"><i class="fa-solid fa-lock"></i></span>
+                                <input type="password" id="admin-pass" required class="w-full pl-10 pr-4 py-3 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-primary text-sm" placeholder="administratorbank">
+                            </div>
+                        </div>
+                        <button type="submit" class="w-full bg-gray-900 hover:bg-black text-white font-semibold py-3 rounded-xl shadow-lg transition duration-200 mt-2">
+                            Masuk Admin
+                        </button>
+                    </form>
+                </div>
+            </div>`;
+        }
+
+        function switchLoginRole(role) {
+            const tabWarga = document.getElementById('tab-warga');
+            const tabAdmin = document.getElementById('tab-admin');
+            const formWarga = document.getElementById('form-login-warga');
+            const formAdmin = document.getElementById('form-login-admin');
+
+            if (role === 'warga') {
+                tabWarga.className = "flex-1 py-2 text-sm font-semibold rounded-lg bg-white shadow-sm text-primary transition";
+                tabAdmin.className = "flex-1 py-2 text-sm font-semibold rounded-lg text-gray-500 transition";
+                formWarga.classList.remove('hidden');
+                formAdmin.classList.add('hidden');
+            } else {
+                tabAdmin.className = "flex-1 py-2 text-sm font-semibold rounded-lg bg-white shadow-sm text-primary transition";
+                tabWarga.className = "flex-1 py-2 text-sm font-semibold rounded-lg text-gray-500 transition";
+                formAdmin.classList.remove('hidden');
+                formWarga.classList.add('hidden');
+            }
+        }
+
+        function initLoginEvents() {
+            document.getElementById('form-login-warga').addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const ktp = document.getElementById('warga-ktp').value.trim();
+                const pass = document.getElementById('warga-pass').value.trim();
+
+                if (getSheetUrl()) {
+                    await syncFromGoogleSheets(true);
+                }
+
+                const db = getDB();
+                const warga = db.warga.find(w => String(w.ktp) === ktp && String(w.password) === pass);
+                if (warga) {
+                    sessionUser = warga;
+                    currentView = 'warga_dashboard';
+                    showToast(`Selamat datang, ${warga.nama}!`);
+                    render();
+                } else {
+                    showToast('Nomor KTP atau Kata Sandi salah!', 'error');
+                }
+            });
+
+            document.getElementById('form-login-admin').addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const user = document.getElementById('admin-user').value.trim();
+                const pass = document.getElementById('admin-pass').value.trim();
+
+                if (user === 'admin' && pass === 'administratorbank') {
+                    sessionUser = { nama: 'Administrator RT/RW', role: 'admin' };
+                    currentView = 'admin_dashboard';
+                    if (getSheetUrl()) {
+                        await syncFromGoogleSheets(true);
+                    }
+                    showToast('Login Admin Berhasil!');
+                    render();
+                } else {
+                    showToast('Username atau Password Admin salah!', 'error');
+                }
+            });
+        }
+
+        function renderRegister() {
+            return `
+            <div class="min-h-[85vh] flex items-center justify-center px-4 py-12">
+                <div class="max-w-md w-full bg-white rounded-2xl shadow-xl p-8 border border-gray-100">
+                    <div class="text-center mb-6">
+                        <div class="inline-flex items-center justify-center w-14 h-14 rounded-full bg-lightGreen text-primary mb-3 text-xl">
+                            <i class="fa-solid fa-user-plus"></i>
+                        </div>
+                        <h2 class="text-2xl font-bold text-gray-900">Registrasi Warga Baru</h2>
+                        <p class="text-xs text-gray-500 mt-1">Daftarkan diri Anda sebagai nasabah Bank Sampah</p>
+                    </div>
+
+                    <form id="form-register" class="space-y-3">
+                        <div>
+                            <label class="block text-xs font-semibold uppercase text-gray-600 mb-1">Nomor KTP (NIK)</label>
+                            <input type="text" id="reg-ktp" required class="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:ring-2 focus:ring-primary focus:outline-none" placeholder="16 digit NIK KTP">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold uppercase text-gray-600 mb-1">Nama Lengkap</label>
+                            <input type="text" id="reg-nama" required class="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:ring-2 focus:ring-primary focus:outline-none" placeholder="Nama sesuai KTP">
+                        </div>
+                        <div class="grid grid-cols-2 gap-3">
+                            <div>
+                                <label class="block text-xs font-semibold uppercase text-gray-600 mb-1">Nomor RT</label>
+                                <input type="text" id="reg-rt" required class="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:ring-2 focus:ring-primary focus:outline-none" placeholder="Contoh: 01">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold uppercase text-gray-600 mb-1">Nomor HP/WA</label>
+                                <input type="text" id="reg-hp" required class="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:ring-2 focus:ring-primary focus:outline-none" placeholder="08xxxxxxxxxx">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold uppercase text-gray-600 mb-1">Kata Sandi Akun</label>
+                            <input type="password" id="reg-pass" required class="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:ring-2 focus:ring-primary focus:outline-none" placeholder="Buat kata sandi">
+                        </div>
+                        <button type="submit" id="btn-register" class="w-full bg-primary hover:bg-darkGreen text-white font-semibold py-3 rounded-xl shadow-lg transition duration-200 mt-4">
+                            Daftar Sekarang
+                        </button>
+                    </form>
+                    <div class="text-center mt-4 text-sm">
+                        <span class="text-gray-500">Sudah punya akun?</span>
+                        <a href="#" onclick="currentView='login'; render();" class="font-medium text-primary hover:underline ml-1">Masuk di sini</a>
+                    </div>
+                </div>
+            </div>`;
+        }
+
+        function initRegisterEvents() {
+            document.getElementById('form-register').addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const btn = document.getElementById('btn-register');
+                const ktp = document.getElementById('reg-ktp').value.trim();
+                const nama = document.getElementById('reg-nama').value.trim();
+                const rt = document.getElementById('reg-rt').value.trim();
+                const hp = document.getElementById('reg-hp').value.trim();
+                const password = document.getElementById('reg-pass').value.trim();
+
+                btn.disabled = true;
+                btn.textContent = 'Menyimpan...';
+
+                try {
+                    const res = await postToGoogleSheets('register', { ktp, nama, rt, hp, password });
+                    if (res.status === 'error') {
+                        showToast(res.message, 'error');
+                        btn.disabled = false;
+                        btn.textContent = 'Daftar Sekarang';
+                        return;
+                    }
+                    if (res.status === 'ok') {
+                        await syncFromGoogleSheets(true);
+                        showToast(res.message);
+                    } else {
+                        const db = getDB();
+                        if (db.warga.some(w => w.ktp === ktp)) {
+                            showToast('Nomor KTP sudah terdaftar!', 'error');
+                            btn.disabled = false;
+                            btn.textContent = 'Daftar Sekarang';
+                            return;
+                        }
+                        db.warga.push({ ktp, nama, rt, hp, password });
+                        saveLocalCache(db);
+                        showToast('Registrasi Lokal Berhasil! Hubungkan Google Sheets agar tersimpan online.');
+                    }
+                    currentView = 'login';
+                    render();
+                } catch (err) {
+                    showToast('Gagal menyimpan data registrasi ke Google Sheets!', 'error');
+                    btn.disabled = false;
+                    btn.textContent = 'Daftar Sekarang';
+                }
+            });
+        }
+
+        function renderAdminDashboard() {
+            const db = getDB();
+            let totalSampahKg = db.transaksi.filter(t => t.tipe === 'Setor').reduce((acc, curr) => acc + Number(curr.berat || 0), 0);
+            let totalSaldoWarga = db.transaksi.reduce((acc, curr) => curr.tipe === 'Setor' ? acc + Number(curr.nominal || 0) : acc - Number(curr.nominal || 0), 0);
+
+            const filteredWarga = db.warga.filter(w =>
+                w.nama.toLowerCase().includes(adminSearchQuery.toLowerCase()) ||
+                String(w.ktp).includes(adminSearchQuery)
+            );
+
+            return `
+            <div class="max-w-7xl mx-auto px-4 py-8">
+                <div class="flex flex-col md:flex-row md:items-center md:justify-between pb-6 mb-8 border-b border-gray-200 gap-4">
+                    <div>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="px-3 py-1 bg-gray-200 text-gray-700 rounded-full text-xs font-semibold tracking-wide uppercase">Panel Admin</span>
+                            ${renderConnectionBadge()}
+                        </div>
+                        <h1 class="text-3xl font-bold text-gray-900 mt-2">Manajemen Bank Sampah RT/RW</h1>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        ${getSheetUrl() ? `
+                        <button onclick="syncFromGoogleSheets(false)" class="inline-flex items-center justify-center px-4 py-2 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-medium rounded-xl transition text-sm">
+                            <i class="fa-solid fa-rotate mr-2 ${isSyncing ? 'fa-spin' : ''}"></i> Sinkronkan
+                        </button>` : ''}
+                        <button onclick="logout()" class="inline-flex items-center justify-center px-4 py-2 bg-red-50 text-red-600 hover:bg-red-100 font-medium rounded-xl transition text-sm">
+                            <i class="fa-solid fa-right-from-bracket mr-2"></i> Keluar Sistem
+                        </button>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+                    <div class="bg-white p-6 rounded-2xl shadow-sm border border-gray-100 flex items-center">
+                        <div class="w-14 h-14 rounded-2xl bg-lightGreen text-primary flex items-center justify-center text-2xl mr-4"><i class="fa-solid fa-users"></i></div>
+                        <div>
+                            <p class="text-sm font-medium text-gray-500">Total Nasabah Warga</p>
+                            <h3 class="text-2xl font-bold text-gray-900">${db.warga.length} Orang</h3>
+                        </div>
+                    </div>
+                    <div class="bg-white p-6 rounded-2xl shadow-sm border border-gray-100 flex items-center">
+                        <div class="w-14 h-14 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center text-2xl mr-4"><i class="fa-solid fa-scale-balanced"></i></div>
+                        <div>
+                            <p class="text-sm font-medium text-gray-500">Total Sampah Terkumpul</p>
+                            <h3 class="text-2xl font-bold text-gray-900">${totalSampahKg} Kg</h3>
+                        </div>
+                    </div>
+                    <div class="bg-white p-6 rounded-2xl shadow-sm border border-gray-100 flex items-center">
+                        <div class="w-14 h-14 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center text-2xl mr-4"><i class="fa-solid fa-wallet"></i></div>
+                        <div>
+                            <p class="text-sm font-medium text-gray-500">Akumulasi Saldo Nasabah</p>
+                            <h3 class="text-2xl font-bold text-gray-900">Rp ${totalSaldoWarga.toLocaleString('id-ID')}</h3>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-8 mb-8">
+                    <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
+                        <h3 class="text-lg font-bold text-gray-900 mb-4 flex items-center"><i class="fa-solid fa-circle-plus text-primary mr-2"></i> Input Transaksi Setoran Sampah</h3>
+                        <form id="form-setor" class="space-y-4">
+                            <div>
+                                <label class="block text-xs font-semibold uppercase text-gray-600 mb-1">Pilih Warga (Nasabah)</label>
+                                <select id="setor-ktp" required class="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:ring-2 focus:ring-primary focus:outline-none">
+                                    <option value="">-- Pilih Warga Terdaftar --</option>
+                                    ${db.warga.map(w => `<option value="${w.ktp}">${w.nama} (KTP: ${w.ktp})</option>`).join('')}
+                                </select>
+                            </div>
+                            <div class="grid grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-xs font-semibold uppercase text-gray-600 mb-1">Jenis Sampah</label>
+                                    <select id="setor-jenis" required class="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:ring-2 focus:ring-primary focus:outline-none">
+                                        <option value="Plastik">Plastik (Rp 4.000 /kg)</option>
+                                        <option value="Kertas">Kertas / Kardus (Rp 3.000 /kg)</option>
+                                        <option value="Logam">Logam / Besi (Rp 8.000 /kg)</option>
+                                        <option value="Kaca">Kaca / Botol (Rp 2.500 /kg)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold uppercase text-gray-600 mb-1">Berat (Kg)</label>
+                                    <input type="number" step="0.1" min="0.1" id="setor-berat" required class="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:ring-2 focus:ring-primary focus:outline-none" placeholder="0.0">
+                                </div>
+                            </div>
+                            <button type="submit" id="btn-setor" class="w-full bg-primary hover:bg-darkGreen text-white font-semibold py-3 rounded-xl shadow-md transition">
+                                Simpan Setoran Sampah
+                            </button>
+                        </form>
+                    </div>
+
+                    <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 flex flex-col justify-between">
+                        <div>
+                            <h3 class="text-lg font-bold text-gray-900 mb-4 flex items-center"><i class="fa-solid fa-money-bill-transfer text-amber-600 mr-2"></i> Proses Tarik Saldo Warga (Tunai / Manual)</h3>
+                            <form id="form-tarik" class="space-y-4">
+                                <div>
+                                    <label class="block text-xs font-semibold uppercase text-gray-600 mb-1">Pilih Warga</label>
+                                    <select id="tarik-ktp" required class="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:ring-2 focus:ring-primary focus:outline-none">
+                                        <option value="">-- Pilih Warga --</option>
+                                        ${db.warga.map(w => `<option value="${w.ktp}">${w.nama}</option>`).join('')}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold uppercase text-gray-600 mb-1">Nominal Penarikan (Rp)</label>
+                                    <input type="number" min="1000" id="tarik-nominal" required class="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:ring-2 focus:ring-primary focus:outline-none" placeholder="Contoh: 50000">
+                                </div>
+                                <button type="submit" id="btn-tarik-admin" class="w-full bg-amber-600 hover:bg-amber-700 text-white font-semibold py-3 rounded-xl shadow-md transition">
+                                    Proses Tarik Saldo
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 mb-8">
+                    <h3 class="text-lg font-bold text-gray-900 mb-4">Riwayat Seluruh Transaksi Bank Sampah</h3>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left border-collapse text-sm">
+                            <thead>
+                                <tr class="bg-gray-50 text-gray-500 uppercase text-xs tracking-wider">
+                                    <th class="py-3 px-4">Tanggal</th>
+                                    <th class="py-3 px-4">Nama Warga</th>
+                                    <th class="py-3 px-4">Tipe</th>
+                                    <th class="py-3 px-4">Keterangan / Detail Metode</th>
+                                    <th class="py-3 px-4 text-right">Nominal</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-gray-100">
+                                ${db.transaksi.slice().reverse().map(t => `
+                                <tr class="hover:bg-gray-50">
+                                    <td class="py-3 px-4 text-gray-500">${t.tanggal}</td>
+                                    <td class="py-3 px-4 font-semibold text-gray-800">${t.nama}</td>
+                                    <td class="py-3 px-4">
+                                        <span class="px-2.5 py-1 rounded-full text-xs font-semibold ${t.tipe === 'Setor' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}">
+                                            ${t.tipe}
+                                        </span>
+                                    </td>
+                                    <td class="py-3 px-4 text-gray-600">${t.tipe === 'Setor' ? `${t.jenis} (${t.berat} Kg)` : (t.metode ? `Pencairan ke ${t.metode} (${t.tujuan})` : 'Pencairan Tunai')}</td>
+                                    <td class="py-3 px-4 text-right font-bold ${t.tipe === 'Setor' ? 'text-primary' : 'text-red-600'}">
+                                        ${t.tipe === 'Setor' ? '+' : '-'} Rp ${Number(t.nominal).toLocaleString('id-ID')}
+                                    </td>
+                                </tr>
+                                `).join('')}
+                                ${db.transaksi.length === 0 ? `<tr><td colspan="5" class="text-center py-6 text-gray-400">Belum ada data transaksi.</td></tr>` : ''}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
+                    <div class="flex flex-col md:flex-row md:items-center md:justify-between mb-6 gap-4">
+                        <h3 class="text-lg font-bold text-gray-900">Manajemen Data Warga & Reset Password</h3>
+                        <div class="relative">
+                            <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-gray-400"><i class="fa-solid fa-search"></i></span>
+                            <input type="text" id="search-warga" value="${adminSearchQuery}" oninput="handleSearchWarga(this.value)" class="w-full md:w-72 pl-10 pr-4 py-2 rounded-xl border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-primary" placeholder="Cari nama atau nomor KTP...">
+                        </div>
+                    </div>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left border-collapse text-sm">
+                            <thead>
+                                <tr class="bg-gray-50 text-gray-500 uppercase text-xs tracking-wider">
+                                    <th class="py-3 px-4">Nomor KTP</th>
+                                    <th class="py-3 px-4">Nama Warga</th>
+                                    <th class="py-3 px-4">RT</th>
+                                    <th class="py-3 px-4">No. HP</th>
+                                    <th class="py-3 px-4 text-center">Aksi / Reset Sandi</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-gray-100">
+                                ${filteredWarga.map(w => `
+                                <tr>
+                                    <td class="py-3 px-4 font-mono text-gray-600">${w.ktp}</td>
+                                    <td class="py-3 px-4 font-semibold text-gray-800">${w.nama}</td>
+                                    <td class="py-3 px-4 text-gray-600">RT ${w.rt}</td>
+                                    <td class="py-3 px-4 text-gray-600">${w.hp}</td>
+                                    <td class="py-3 px-4 text-center">
+                                        <button onclick="resetPasswordWarga('${w.ktp}')" class="px-3 py-1 bg-amber-50 text-amber-700 hover:bg-amber-100 rounded-lg text-xs font-semibold transition">
+                                            Reset Sandi ke "123"
+                                        </button>
+                                    </td>
+                                </tr>
+                                `).join('')}
+                                ${filteredWarga.length === 0 ? `<tr><td colspan="5" class="text-center py-6 text-gray-400">Data warga tidak ditemukan.</td></tr>` : ''}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>`;
+        }
+
+        const hargaSampah = { Plastik: 4000, Kertas: 3000, Logam: 8000, Kaca: 2500 };
+
+        function initAdminEvents() {
+            document.getElementById('form-setor').addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const btn = document.getElementById('btn-setor');
+                const ktp = document.getElementById('setor-ktp').value;
+                const jenis = document.getElementById('setor-jenis').value;
+                const berat = parseFloat(document.getElementById('setor-berat').value);
+
+                const db = getDB();
+                const wargaObj = db.warga.find(w => String(w.ktp) === String(ktp));
+                if (!wargaObj) return;
+
+                const nominal = berat * hargaSampah[jenis];
+                const newTrx = {
+                    id: Date.now(),
+                    tanggal: new Date().toISOString().split('T')[0],
+                    ktp: wargaObj.ktp,
+                    nama: wargaObj.nama,
+                    jenis,
+                    berat,
+                    nominal,
+                    tipe: 'Setor',
+                    metode: '',
+                    tujuan: ''
+                };
+
+                btn.disabled = true;
+                btn.textContent = 'Menyimpan ke Google Sheets...';
+
+                try {
+                    const res = await postToGoogleSheets('setor', newTrx);
+                    if (res.status === 'ok') {
+                        await syncFromGoogleSheets(true);
+                        showToast(res.message);
+                    } else if (res.status === 'local') {
+                        db.transaksi.push(newTrx);
+                        saveLocalCache(db);
+                        showToast('Setoran disimpan lokal (hubungkan Google Sheets agar tersinkron).');
+                        render();
+                    } else {
+                        showToast(res.message || 'Gagal menyimpan setoran.', 'error');
+                        btn.disabled = false;
+                        btn.textContent = 'Simpan Setoran Sampah';
+                    }
+                } catch (err) {
+                    showToast('Gagal mengirim data setoran ke Google Sheets!', 'error');
+                    btn.disabled = false;
+                    btn.textContent = 'Simpan Setoran Sampah';
+                }
+            });
+
+            document.getElementById('form-tarik').addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const btn = document.getElementById('btn-tarik-admin');
+                const ktp = document.getElementById('tarik-ktp').value;
+                const nominalTarik = parseFloat(document.getElementById('tarik-nominal').value);
+
+                const db = getDB();
+                const wargaObj = db.warga.find(w => String(w.ktp) === String(ktp));
+                if (!wargaObj) return;
+
+                const newTrx = {
+                    id: Date.now(),
+                    tanggal: new Date().toISOString().split('T')[0],
+                    ktp: wargaObj.ktp,
+                    nama: wargaObj.nama,
+                    tipe: 'Tarik',
+                    metode: 'Tunai',
+                    tujuan: 'Pengurus',
+                    nominal: nominalTarik
+                };
+
+                btn.disabled = true;
+                btn.textContent = 'Memproses...';
+
+                try {
+                    const res = await postToGoogleSheets('tarik', newTrx);
+                    if (res.status === 'error') {
+                        showToast(res.message, 'error');
+                        btn.disabled = false;
+                        btn.textContent = 'Proses Tarik Saldo';
+                        return;
+                    }
+                    if (res.status === 'ok') {
+                        await syncFromGoogleSheets(true);
+                        showToast(res.message);
+                    } else {
+                        let saldoWarga = db.transaksi.filter(t => String(t.ktp) === String(ktp)).reduce((acc, curr) => curr.tipe === 'Setor' ? acc + Number(curr.nominal) : acc - Number(curr.nominal), 0);
+                        if (nominalTarik > saldoWarga) {
+                            showToast('Gagal: Saldo warga tidak mencukupi!', 'error');
+                            btn.disabled = false;
+                            btn.textContent = 'Proses Tarik Saldo';
+                            return;
+                        }
+                        db.transaksi.push(newTrx);
+                        saveLocalCache(db);
+                        showToast('Penarikan saldo disimpan lokal.');
+                        render();
+                    }
+                } catch (err) {
+                    showToast('Gagal mencatat penarikan ke Google Sheets!', 'error');
+                    btn.disabled = false;
+                    btn.textContent = 'Proses Tarik Saldo';
+                }
+            });
+        }
+
+        function handleSearchWarga(query) {
+            adminSearchQuery = query;
+            const tbody = document.querySelector('#search-warga').closest('.bg-white').querySelector('tbody');
+            const db = getDB();
+            const filteredWarga = db.warga.filter(w =>
+                w.nama.toLowerCase().includes(query.toLowerCase()) ||
+                String(w.ktp).includes(query)
+            );
+
+            tbody.innerHTML = filteredWarga.map(w => `
+                <tr>
+                    <td class="py-3 px-4 font-mono text-gray-600">${w.ktp}</td>
+                    <td class="py-3 px-4 font-semibold text-gray-800">${w.nama}</td>
+                    <td class="py-3 px-4 text-gray-600">RT ${w.rt}</td>
+                    <td class="py-3 px-4 text-gray-600">${w.hp}</td>
+                    <td class="py-3 px-4 text-center">
+                        <button onclick="resetPasswordWarga('${w.ktp}')" class="px-3 py-1 bg-amber-50 text-amber-700 hover:bg-amber-100 rounded-lg text-xs font-semibold transition">
+                            Reset Sandi ke "123"
+                        </button>
+                    </td>
+                </tr>
+            `).join('') + (filteredWarga.length === 0 ? `<tr><td colspan="5" class="text-center py-6 text-gray-400">Data warga tidak ditemukan.</td></tr>` : '');
+        }
+
+        async function resetPasswordWarga(ktp) {
+            try {
+                const res = await postToGoogleSheets('reset_password', { ktp });
+                if (res.status === 'ok') {
+                    await syncFromGoogleSheets(true);
+                    showToast(res.message);
+                } else if (res.status === 'local') {
+                    const db = getDB();
+                    const w = db.warga.find(item => String(item.ktp) === String(ktp));
+                    if (w) {
+                        w.password = '123';
+                        saveLocalCache(db);
+                        showToast(`Password ${w.nama} berhasil direset menjadi "123".`);
+                        render();
+                    }
+                } else {
+                    showToast(res.message || 'Gagal mereset password.', 'error');
+                }
+            } catch (err) {
+                showToast('Gagal mereset password di Google Sheets!', 'error');
+            }
+        }
+
+        function renderWargaDashboard() {
+            const db = getDB();
+            const myTrx = db.transaksi.filter(t => String(t.ktp) === String(sessionUser.ktp));
+            const totalSaldo = myTrx.reduce((acc, curr) => curr.tipe === 'Setor' ? acc + Number(curr.nominal || 0) : acc - Number(curr.nominal || 0), 0);
+            const totalBerat = myTrx.filter(t => t.tipe === 'Setor').reduce((acc, curr) => acc + Number(curr.berat || 0), 0);
+
+            return `
+            <div class="max-w-4xl mx-auto px-4 py-8">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between pb-6 mb-8 border-b border-gray-200 gap-4">
+                    <div>
+                        <span class="px-3 py-1 bg-lightGreen text-primary rounded-full text-xs font-semibold tracking-wide uppercase">Buku Tabungan Digital</span>
+                        <h1 class="text-2xl font-bold text-gray-900 mt-1">Halo, ${sessionUser.nama}</h1>
+                        <p class="text-xs text-gray-500 font-mono mt-0.5">KTP: ${sessionUser.ktp} | RT ${sessionUser.rt}</p>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        ${getSheetUrl() ? `
+                        <button onclick="syncFromGoogleSheets(false)" class="inline-flex items-center px-3.5 py-2 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-medium rounded-xl transition text-sm">
+                            <i class="fa-solid fa-rotate mr-2 ${isSyncing ? 'fa-spin' : ''}"></i> Refresh
+                        </button>` : ''}
+                        <button onclick="logout()" class="inline-flex items-center px-4 py-2 bg-red-50 text-red-600 hover:bg-red-100 font-medium rounded-xl transition text-sm">
+                            <i class="fa-solid fa-right-from-bracket mr-2"></i> Keluar
+                        </button>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+                    <div class="bg-gradient-to-br from-primary to-darkGreen text-white p-6 rounded-3xl shadow-lg relative overflow-hidden">
+                        <div class="absolute right-4 bottom-4 text-white/10 text-8xl font-bold"><i class="fa-solid fa-wallet"></i></div>
+                        <p class="text-emerald-100 text-sm font-medium">Total Saldo Tabungan Sampah</p>
+                        <h3 class="text-3xl font-extrabold mt-2">Rp ${totalSaldo.toLocaleString('id-ID')}</h3>
+                        <p class="text-xs text-emerald-200 mt-4"><i class="fa-solid fa-circle-check mr-1"></i> Dapat dicairkan ke E-Wallet atau Bank</p>
+                    </div>
+                    <div class="bg-white p-6 rounded-3xl shadow-sm border border-gray-100 flex items-center">
+                        <div class="w-16 h-16 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center text-3xl mr-5"><i class="fa-solid fa-scale-unbalanced-flipped"></i></div>
+                        <div>
+                            <p class="text-sm font-medium text-gray-500">Total Sampah Disetor</p>
+                            <h3 class="text-2xl font-bold text-gray-900 mt-1">${totalBerat} Kg</h3>
+                            <p class="text-xs text-gray-400 mt-1">Kontribusi pelestarian lingkungan</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 mb-8">
+                    <h3 class="text-lg font-bold text-gray-900 mb-4 flex items-center"><i class="fa-solid fa-paper-plane text-primary mr-2"></i> Ajukan Penarikan Saldo (E-Wallet / Bank)</h3>
+                    <form id="form-tarik-warga" class="space-y-4">
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <div>
+                                <label class="block text-xs font-semibold uppercase text-gray-600 mb-1">Metode Pencairan</label>
+                                <select id="tarik-metode" required class="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:ring-2 focus:ring-primary focus:outline-none">
+                                    <option value="DANA">DANA</option>
+                                    <option value="OVO">OVO</option>
+                                    <option value="GoPay">GoPay</option>
+                                    <option value="BCA">Bank BCA</option>
+                                    <option value="BRI">Bank BRI</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold uppercase text-gray-600 mb-1">Nomor Rekening / No. HP E-Wallet</label>
+                                <input type="text" id="tarik-tujuan" required class="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:ring-2 focus:ring-primary focus:outline-none" placeholder="Nomor akun tujuan">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold uppercase text-gray-600 mb-1">Nominal (Rp)</label>
+                                <input type="number" min="10000" id="tarik-nominal-warga" required class="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:ring-2 focus:ring-primary focus:outline-none" placeholder="Minimal Rp 10.000">
+                            </div>
+                        </div>
+                        <button type="submit" id="btn-tarik-warga" class="w-full bg-primary hover:bg-darkGreen text-white font-semibold py-3 rounded-xl shadow-md transition">
+                            Kirim Permintaan Penarikan Saldo
+                        </button>
+                    </form>
+                </div>
+
+                <div class="bg-amber-50 border border-amber-200 rounded-2xl p-4 mb-8 flex items-start text-amber-800 text-sm">
+                    <i class="fa-solid fa-bullhorn mt-0.5 mr-3 text-lg"></i>
+                    <div>
+                        <span class="font-bold">Pengumuman Jadwal Penimbangan RT/RW:</span> Jadwal pengumpulan sampah anorganik berikutnya akan dilaksanakan pada hari Minggu pukul 08.00 WIB di pos ronda setempat.
+                    </div>
+                </div>
+
+                <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
+                    <h3 class="text-lg font-bold text-gray-900 mb-4">Riwayat Buku Tabungan Anda</h3>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left border-collapse text-sm">
+                            <thead>
+                                <tr class="bg-gray-50 text-gray-500 uppercase text-xs tracking-wider">
+                                    <th class="py-3 px-4">Tanggal</th>
+                                    <th class="py-3 px-4">Jenis Transaksi</th>
+                                    <th class="py-3 px-4">Detail Keterangan</th>
+                                    <th class="py-3 px-4 text-right">Nominal</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-gray-100">
+                                ${myTrx.slice().reverse().map(t => `
+                                <tr class="hover:bg-gray-50">
+                                    <td class="py-3 px-4 text-gray-500">${t.tanggal}</td>
+                                    <td class="py-3 px-4">
+                                        <span class="px-2.5 py-1 rounded-full text-xs font-semibold ${t.tipe === 'Setor' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}">
+                                            ${t.tipe === 'Setor' ? 'Setor Sampah' : 'Tarik Saldo'}
+                                        </span>
+                                    </td>
+                                    <td class="py-3 px-4 text-gray-600">${t.tipe === 'Setor' ? `${t.jenis} (${t.berat} Kg)` : `Pencairan ke ${t.metode || 'Tunai'} (${t.tujuan || 'Pengurus'})`}</td>
+                                    <td class="py-3 px-4 text-right font-bold ${t.tipe === 'Setor' ? 'text-primary' : 'text-red-600'}">
+                                        ${t.tipe === 'Setor' ? '+' : '-'} Rp ${Number(t.nominal).toLocaleString('id-ID')}
+                                    </td>
+                                </tr>
+                                `).join('')}
+                                ${myTrx.length === 0 ? `<tr><td colspan="4" class="text-center py-6 text-gray-400">Belum ada riwayat transaksi setoran.</td></tr>` : ''}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>`;
+        }
+
+        function initWargaEvents() {
+            document.getElementById('form-tarik-warga').addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const btn = document.getElementById('btn-tarik-warga');
+                const metode = document.getElementById('tarik-metode').value;
+                const tujuan = document.getElementById('tarik-tujuan').value.trim();
+                const nominal = parseFloat(document.getElementById('tarik-nominal-warga').value);
+
+                const newTrx = {
+                    id: Date.now(),
+                    tanggal: new Date().toISOString().split('T')[0],
+                    ktp: sessionUser.ktp,
+                    nama: sessionUser.nama,
+                    tipe: 'Tarik',
+                    metode,
+                    tujuan,
+                    nominal
+                };
+
+                btn.disabled = true;
+                btn.textContent = 'Mengirim ke Google Sheets...';
+
+                try {
+                    const res = await postToGoogleSheets('tarik', newTrx);
+                    if (res.status === 'error') {
+                        showToast(res.message, 'error');
+                        btn.disabled = false;
+                        btn.textContent = 'Kirim Permintaan Penarikan Saldo';
+                        return;
+                    }
+                    if (res.status === 'ok') {
+                        await syncFromGoogleSheets(true);
+                        showToast(res.message);
+                    } else {
+                        const db = getDB();
+                        let saldoWarga = db.transaksi.filter(t => String(t.ktp) === String(sessionUser.ktp)).reduce((acc, curr) => curr.tipe === 'Setor' ? acc + Number(curr.nominal) : acc - Number(curr.nominal), 0);
+                        if (nominal > saldoWarga) {
+                            showToast('Gagal: Saldo tabungan Anda tidak mencukupi!', 'error');
+                            btn.disabled = false;
+                            btn.textContent = 'Kirim Permintaan Penarikan Saldo';
+                            return;
+                        }
+                        db.transaksi.push(newTrx);
+                        saveLocalCache(db);
+                        showToast('Permintaan penarikan disimpan lokal.');
+                        render();
+                    }
+                } catch (err) {
+                    showToast('Gagal mengirim permintaan penarikan ke Google Sheets!', 'error');
+                    btn.disabled = false;
+                    btn.textContent = 'Kirim Permintaan Penarikan Saldo';
+                }
+            });
+        }
+
+        function logout() {
+            sessionUser = null;
+            currentView = 'login';
+            showToast('Berhasil keluar sistem.');
+            render();
+        }
+
+        window.onload = async () => {
+            render();
+            if (getSheetUrl()) {
+                await syncFromGoogleSheets(true);
+            }
+        };
+    </script>
+</body>
+</html>
